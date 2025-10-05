@@ -7,7 +7,7 @@ use crate::state::TradeSide;
 pub enum PredictionMarketInstructions {
     CreateMarket {
         market_question: String,
-        fee_bps: u64,
+        fee_bps: u16,
         duration_slots: u64,
     },
 
