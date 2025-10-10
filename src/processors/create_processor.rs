@@ -47,7 +47,11 @@ fn load_or_init_market_stats(
                 market_stats_info.clone(),
                 system_program.clone(),
             ],
-            &[&[MARKET_STATS_SEED, market_creator_info.key.as_ref()]],
+            &[&[
+                MARKET_STATS_SEED,
+                market_creator_info.key.as_ref(),
+                &[stats_bump],
+            ]],
         )?;
 
         let new_stats = MarketStats::new();
@@ -101,6 +105,10 @@ pub fn process_create_market(
     let associated_token_program = next_account_info(acc_iter)?;
     let system_program = next_account_info(acc_iter)?;
 
+    if !market_creator.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
+
     let mut market_stats = load_or_init_market_stats(
         &program_id,
         &[
@@ -141,6 +149,7 @@ pub fn process_create_market(
             MARKET_SEED_STR,
             market_creator.key.as_ref(),
             &market_stats.next_market_id.to_le_bytes(),
+            &[market_bump],
         ]],
     )?;
 
@@ -165,7 +174,6 @@ pub fn process_create_market(
             market_creator.clone(),
             yes_mint_pda_info.clone(),
             system_program.clone(),
-            token_program.clone(),
         ],
         &market_pda_info.key,
         &[YES_SEED, market_pda_info.key.as_ref(), &[yes_mint_bump]],
@@ -176,7 +184,6 @@ pub fn process_create_market(
             market_creator.clone(),
             no_mint_pda_info.clone(),
             system_program.clone(),
-            token_program.clone(),
         ],
         &market_pda_info.key,
         &[NO_SEED, market_pda_info.key.as_ref(), &[no_mint_bump]],
@@ -188,6 +195,7 @@ pub fn process_create_market(
     create_ata_for(&[
         market_creator.clone(),
         market_pda_info.clone(),
+        vault_pda_info.clone(),
         collateral_mint.clone(),
         token_program.clone(),
         system_program.clone(),
@@ -199,12 +207,17 @@ pub fn process_create_market(
         market_creator.clone(),
         market_pda_info.clone(),
         fee_vault_pda_info.clone(),
+        collateral_mint.clone(),
         token_program.clone(),
         system_program.clone(),
         associated_token_program.clone(),
     ])?;
 
     let mint_decimals = SplMint::unpack(&collateral_mint.try_borrow_data()?)?.decimals;
+
+    if market_pda_info.owner != program_id {
+        return Err(ProgramError::IllegalOwner);
+    }
 
     let new_market = Market::new(
         *market_creator.key,

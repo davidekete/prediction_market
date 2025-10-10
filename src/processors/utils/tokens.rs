@@ -1,5 +1,6 @@
 use solana_program::program::{invoke, invoke_signed};
 use solana_program::program_error::ProgramError;
+use solana_program::program_pack::Pack;
 use solana_program::{
     account_info::{next_account_info, AccountInfo},
     entrypoint::ProgramResult,
@@ -9,7 +10,6 @@ use solana_program::{
 };
 use solana_system_interface;
 use spl_associated_token_account as ata;
-use spl_associated_token_account::solana_program::program_pack::Pack;
 use spl_token::id as spl_token_id;
 use spl_token::instruction as token_instruction;
 use spl_token::state::{Account as SplAccount, Mint as SplMint};
@@ -24,9 +24,12 @@ pub fn create_and_init_mint_pda(
     let payer = next_account_info(acc_iter)?;
     let token_mint = next_account_info(acc_iter)?;
     let system_program = next_account_info(acc_iter)?;
-    let token_program = next_account_info(acc_iter)?;
 
     let lamports = Rent::get()?.minimum_balance(SplMint::LEN);
+
+    if !payer.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
+    }
 
     invoke_signed(
         &solana_system_interface::instruction::create_account(
@@ -48,7 +51,7 @@ pub fn create_and_init_mint_pda(
         6u8,
     )?;
 
-    invoke(&initialize_ix, &[token_mint.clone(), token_program.clone()])?;
+    invoke(&initialize_ix, &[token_mint.clone()])?;
 
     Ok(())
 }
@@ -57,9 +60,10 @@ pub fn create_ata_for(accounts: &[AccountInfo]) -> ProgramResult {
     let acc_iter = &mut accounts.iter();
 
     let payer = next_account_info(acc_iter)?;
-    let owner = next_account_info(acc_iter)?; // Owner and Payer
+    let owner = next_account_info(acc_iter)?;
     let ata_acc = next_account_info(acc_iter)?;
     let token_mint = next_account_info(acc_iter)?;
+    let token_program = next_account_info(acc_iter)?;
     let system_program = next_account_info(acc_iter)?;
     let ata_program = next_account_info(acc_iter)?;
 
@@ -67,6 +71,10 @@ pub fn create_ata_for(accounts: &[AccountInfo]) -> ProgramResult {
 
     if ata_acc.key != &expected_ata {
         return Err(ProgramError::InvalidArgument);
+    }
+
+    if !payer.is_signer {
+        return Err(ProgramError::MissingRequiredSignature);
     }
 
     let ata_instruction = ata::instruction::create_associated_token_account_idempotent(
@@ -79,10 +87,12 @@ pub fn create_ata_for(accounts: &[AccountInfo]) -> ProgramResult {
     invoke(
         &ata_instruction,
         &[
+            payer.clone(),
+            ata_acc.clone(),
             owner.clone(),
             token_mint.clone(),
-            ata_acc.clone(),
             system_program.clone(),
+            token_program.clone(),
             ata_program.clone(),
         ],
     )?;
@@ -95,7 +105,7 @@ pub fn burn_user_tokens(accounts: &[AccountInfo], amount: u64) -> ProgramResult 
     let mint_account = next_account_info(acc_iter)?;
     let owner_account = next_account_info(acc_iter)?; //authority
     let ata_token_acc = next_account_info(acc_iter)?;
-    let token_program = next_account_info(acc_iter)?;
+    // let token_program = next_account_info(acc_iter)?;
 
     if !owner_account.is_signer {
         return Err(ProgramError::MissingRequiredSignature);
@@ -134,7 +144,6 @@ pub fn burn_user_tokens(accounts: &[AccountInfo], amount: u64) -> ProgramResult 
             ata_token_acc.clone(),
             mint_account.clone(),
             owner_account.clone(),
-            token_program.clone(),
         ],
     )?;
 
