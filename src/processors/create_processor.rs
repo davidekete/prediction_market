@@ -1,16 +1,17 @@
-use crate::processors::consts::{MARKET_SEED_STR, MARKET_STATS_SEED};
-use crate::processors::utils::helpers::{canonicalize_question, question_hash32};
+use crate::processors::consts::{MARKET_SEED_STR, MARKET_STATS_SEED, NO_SEED, YES_SEED};
+use crate::processors::utils::tokens::{create_and_init_mint_pda, create_ata_for};
 use crate::state::market::Market;
 use crate::state::market_stats::MarketStats;
 use borsh::{BorshDeserialize, BorshSerialize};
-use solana_program::account_info::{AccountInfo, next_account_info};
+use solana_program::account_info::{next_account_info, AccountInfo};
 use solana_program::entrypoint::ProgramResult;
 use solana_program::program::invoke_signed;
 use solana_program::program_error::ProgramError;
 use solana_program::pubkey::Pubkey;
-use solana_program::{msg, rent::Rent, sysvar::Sysvar, sysvar::clock::Clock};
+use solana_program::{msg, rent::Rent, sysvar::clock::Clock, sysvar::Sysvar};
 use solana_system_interface;
-use spl_token::instruction as token_instruction;
+use spl_associated_token_account::solana_program::program_pack::Pack;
+use spl_token::state::{Account as SplAccount, Mint as SplMint};
 
 fn load_or_init_market_stats(
     program_id: &Pubkey,
@@ -23,7 +24,8 @@ fn load_or_init_market_stats(
 
     let market_stats_seeds = &[MARKET_STATS_SEED, market_creator_info.key.as_ref()];
 
-    let (market_stats_pda, _bump) = Pubkey::find_program_address(market_stats_seeds, program_id);
+    let (market_stats_pda, stats_bump) =
+        Pubkey::find_program_address(market_stats_seeds, program_id);
 
     if market_stats_info.key != &market_stats_pda {
         return Err(ProgramError::InvalidArgument);
@@ -96,9 +98,10 @@ pub fn process_create_market(
     let vault_pda_info = next_account_info(acc_iter)?;
     let fee_vault_pda_info = next_account_info(acc_iter)?;
     let token_program = next_account_info(acc_iter)?;
+    let associated_token_program = next_account_info(acc_iter)?;
     let system_program = next_account_info(acc_iter)?;
 
-    let market_stats = load_or_init_market_stats(
+    let mut market_stats = load_or_init_market_stats(
         &program_id,
         &[
             market_creator.clone(),
@@ -140,6 +143,99 @@ pub fn process_create_market(
             &market_stats.next_market_id.to_le_bytes(),
         ]],
     )?;
+
+    let yes_seeds = &[YES_SEED, market_pda_info.key.as_ref()];
+    let no_seeds = &[NO_SEED, market_pda_info.key.as_ref()];
+
+    let (yes_mint_pda, yes_mint_bump) = Pubkey::find_program_address(yes_seeds, program_id);
+
+    if yes_mint_pda != *yes_mint_pda_info.key {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+
+    let (no_mint_pda, no_mint_bump) = Pubkey::find_program_address(no_seeds, program_id);
+
+    if no_mint_pda != *no_mint_pda_info.key {
+        return Err(ProgramError::InvalidInstructionData);
+    }
+
+    //Create YES and NO Token Mints
+    create_and_init_mint_pda(
+        &[
+            market_creator.clone(),
+            yes_mint_pda_info.clone(),
+            system_program.clone(),
+            token_program.clone(),
+        ],
+        &market_pda_info.key,
+        &[YES_SEED, market_pda_info.key.as_ref(), &[yes_mint_bump]],
+    )?;
+
+    create_and_init_mint_pda(
+        &[
+            market_creator.clone(),
+            no_mint_pda_info.clone(),
+            system_program.clone(),
+            token_program.clone(),
+        ],
+        &market_pda_info.key,
+        &[NO_SEED, market_pda_info.key.as_ref(), &[no_mint_bump]],
+    )?;
+
+    // Create collateral vault and fee vault
+
+    // Collateral Vault
+    create_ata_for(&[
+        market_creator.clone(),
+        market_pda_info.clone(),
+        collateral_mint.clone(),
+        token_program.clone(),
+        system_program.clone(),
+        associated_token_program.clone(),
+    ])?;
+
+    //Fee Vault
+    create_ata_for(&[
+        market_creator.clone(),
+        market_pda_info.clone(),
+        fee_vault_pda_info.clone(),
+        token_program.clone(),
+        system_program.clone(),
+        associated_token_program.clone(),
+    ])?;
+
+    let mint_decimals = SplMint::unpack(&collateral_mint.try_borrow_data()?)?.decimals;
+
+    let new_market = Market::new(
+        *market_creator.key,
+        market_question.as_bytes(),
+        *collateral_mint.key,
+        *yes_mint_pda_info.key,
+        *no_mint_pda_info.key,
+        *vault_pda_info.key,
+        *fee_vault_pda_info.key,
+        fee_bps,
+        end_slot,
+        mint_decimals,
+    )?;
+
+    new_market.serialize(&mut &mut market_pda_info.data.borrow_mut()[..])?;
+
+    // Bump market id and write back to stats
+    market_stats.next_market_id = market_stats.next_market_id.saturating_add(1);
+    {
+        let mut data = market_creator_stats.try_borrow_mut_data()?;
+        market_stats
+            .serialize(&mut &mut data[..])
+            .map_err(|_| ProgramError::InvalidAccountData)?;
+    }
+
+    msg!(
+        "CreateMarket OK (market {}, yes {}, no {})",
+        market_pda,
+        yes_mint_pda,
+        no_mint_pda
+    );
 
     Ok(())
 }
