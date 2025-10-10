@@ -11,7 +11,7 @@ use solana_program::pubkey::Pubkey;
 use solana_program::{msg, rent::Rent, sysvar::clock::Clock, sysvar::Sysvar};
 use solana_system_interface;
 use spl_associated_token_account::solana_program::program_pack::Pack;
-use spl_token::state::{Account as SplAccount, Mint as SplMint};
+use spl_token::state::Mint as SplMint;
 
 fn load_or_init_market_stats(
     program_id: &Pubkey,
